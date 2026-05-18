@@ -1,0 +1,606 @@
+#!/usr/bin/env python3
+"""
+╔══════════════════════════════════════════════════════╗
+║         GitHub Repository Creator  v1.0              ║
+║         by Aditya Goswami | bluevevo276              ║
+╚══════════════════════════════════════════════════════╝
+Create, manage and delete GitHub repos from your terminal.
+"""
+
+import os
+import sys
+import json
+import time
+import requests
+from datetime import datetime
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.prompt import Prompt, Confirm
+from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.text import Text
+from rich.columns import Columns
+from rich.rule import Rule
+from rich import box
+from rich.align import Align
+from rich.style import Style
+from rich.traceback import install
+
+install(show_locals=False)
+
+console = Console()
+
+GITHUB_API = "https://api.github.com"
+CONFIG_FILE = os.path.expanduser("~/.github_repo_creator_config.json")
+
+LICENSE_TEMPLATES = {
+    "1": ("mit", "MIT License"),
+    "2": ("apache-2.0", "Apache 2.0"),
+    "3": ("gpl-3.0", "GNU GPL v3"),
+    "4": ("bsd-2-clause", "BSD 2-Clause"),
+    "5": ("unlicense", "The Unlicense"),
+    "6": (None, "No License"),
+}
+
+GITIGNORE_TEMPLATES = [
+    "Python", "Node", "Java", "Go", "Rust",
+    "C", "C++", "Ruby", "Swift", "Kotlin",
+    "R", "Scala", "PHP", "TypeScript", "None"
+]
+
+
+def banner():
+    console.print()
+    console.print(Panel.fit(
+        "[bold cyan]GitHub Repository Creator[/bold cyan] [dim]v1.0[/dim]\n"
+        "[dim]Built by Aditya Goswami · github.com/bluevevo276[/dim]",
+        border_style="cyan",
+        padding=(1, 4),
+    ))
+    console.print()
+
+
+def save_config(token: str, username: str):
+    with open(CONFIG_FILE, "w") as f:
+        json.dump({"token": token, "username": username}, f)
+    os.chmod(CONFIG_FILE, 0o600)
+
+
+def load_config() -> dict:
+    if os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE) as f:
+            return json.load(f)
+    return {}
+
+
+def get_headers(token: str) -> dict:
+    return {
+        "Authorization": f"token {token}",
+        "Accept": "application/vnd.github.v3+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+def validate_token(token: str) -> dict | None:
+    try:
+        r = requests.get(f"{GITHUB_API}/user", headers=get_headers(token), timeout=10)
+        if r.status_code == 200:
+            return r.json()
+        return None
+    except requests.exceptions.ConnectionError:
+        console.print("[red]❌  No internet connection.[/red]")
+        return None
+    except Exception:
+        return None
+
+
+def authenticate() -> tuple[str, str]:
+    cfg = load_config()
+    if cfg.get("token") and cfg.get("username"):
+        console.print(f"[dim]Using saved credentials for [bold]{cfg['username']}[/bold][/dim]")
+        user = validate_token(cfg["token"])
+        if user:
+            return cfg["token"], cfg["username"]
+        console.print("[yellow]⚠  Saved token is invalid. Please re-authenticate.[/yellow]")
+
+    console.print(Rule("[bold]GitHub Authentication[/bold]", style="cyan"))
+    console.print(
+        "\n[dim]Generate a token at:[/dim] [link=https://github.com/settings/tokens]"
+        "https://github.com/settings/tokens[/link]\n"
+        "[dim]Required scopes:[/dim] [green]repo, delete_repo[/green]\n"
+    )
+
+    while True:
+        token = Prompt.ask("[bold]Paste your GitHub Personal Access Token[/bold]", password=True)
+        with Progress(SpinnerColumn(), TextColumn("[cyan]Validating token..."), transient=True) as p:
+            p.add_task("", total=None)
+            time.sleep(0.5)
+            user = validate_token(token)
+
+        if user:
+            username = user["login"]
+            console.print(f"\n[green]✓  Authenticated as [bold]{username}[/bold] "
+                          f"([dim]{user.get('name', '')}[/dim])[/green]")
+
+            if Confirm.ask("Save credentials for future sessions?", default=True):
+                save_config(token, username)
+                console.print("[dim]Saved to ~/.github_repo_creator_config.json[/dim]")
+            return token, username
+        else:
+            console.print("[red]✗  Invalid token. Please try again.[/red]")
+
+
+def list_repos(token: str, username: str):
+    console.print(Rule("[bold]Your Repositories[/bold]", style="cyan"))
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Fetching repositories..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.get(
+            f"{GITHUB_API}/user/repos",
+            headers=get_headers(token),
+            params={"per_page": 100, "sort": "updated", "affiliation": "owner"},
+            timeout=15,
+        )
+
+    if r.status_code != 200:
+        console.print(f"[red]Error fetching repos: {r.json().get('message', 'Unknown error')}[/red]")
+        return
+
+    repos = r.json()
+    if not repos:
+        console.print("[yellow]No repositories found.[/yellow]")
+        return
+
+    table = Table(box=box.ROUNDED, border_style="dim", header_style="bold cyan", show_lines=False)
+    table.add_column("#", style="dim", width=4, justify="right")
+    table.add_column("Repository Name", style="bold white", min_width=25)
+    table.add_column("Visibility", justify="center", width=10)
+    table.add_column("Language", width=14)
+    table.add_column("Stars", justify="center", width=6)
+    table.add_column("Forks", justify="center", width=6)
+    table.add_column("Updated", width=12)
+
+    for i, repo in enumerate(repos, 1):
+        visibility = "[green]Public[/green]" if not repo["private"] else "[yellow]Private[/yellow]"
+        lang = repo.get("language") or "[dim]N/A[/dim]"
+        updated = repo["updated_at"][:10]
+        table.add_row(
+            str(i),
+            repo["name"],
+            visibility,
+            lang,
+            str(repo.get("stargazers_count", 0)),
+            str(repo.get("forks_count", 0)),
+            updated,
+        )
+
+    console.print(table)
+    console.print(f"\n[dim]Total: {len(repos)} repositories[/dim]")
+
+
+def create_repo(token: str, username: str):
+    console.print(Rule("[bold]Create New Repository[/bold]", style="cyan"))
+    console.print()
+
+    name = Prompt.ask("[bold]Repository name[/bold]")
+    name = name.strip().replace(" ", "-")
+    if not name:
+        console.print("[red]Repository name cannot be empty.[/red]")
+        return
+
+    description = Prompt.ask("[bold]Description[/bold] [dim](optional)[/dim]", default="")
+
+    visibility = Prompt.ask(
+        "[bold]Visibility[/bold]",
+        choices=["public", "private"],
+        default="public"
+    )
+
+    console.print("\n[bold]Initialize with:[/bold]")
+    add_readme = Confirm.ask("  Add README.md?", default=True)
+    add_gitignore = Confirm.ask("  Add .gitignore?", default=False)
+
+    gitignore_template = None
+    if add_gitignore:
+        console.print("\n[bold]Choose .gitignore template:[/bold]")
+        for i, tmpl in enumerate(GITIGNORE_TEMPLATES, 1):
+            console.print(f"  [dim]{i:>2}.[/dim] {tmpl}")
+        choice = Prompt.ask("Enter number", default="1")
+        try:
+            idx = int(choice) - 1
+            gitignore_template = GITIGNORE_TEMPLATES[idx] if GITIGNORE_TEMPLATES[idx] != "None" else None
+        except (ValueError, IndexError):
+            gitignore_template = None
+
+    add_license = Confirm.ask("\n  Add a license?", default=False)
+    license_key = None
+    if add_license:
+        console.print("\n[bold]Choose a license:[/bold]")
+        for k, (_, label) in LICENSE_TEMPLATES.items():
+            console.print(f"  [dim]{k}.[/dim] {label}")
+        lic_choice = Prompt.ask("Enter number", default="1")
+        license_key, _ = LICENSE_TEMPLATES.get(lic_choice, (None, "None"))
+
+    payload = {
+        "name": name,
+        "description": description,
+        "private": visibility == "private",
+        "auto_init": add_readme,
+    }
+    if gitignore_template:
+        payload["gitignore_template"] = gitignore_template
+    if license_key:
+        payload["license_template"] = license_key
+
+    console.print()
+    console.print(Panel(
+        f"[bold]Name:[/bold] {name}\n"
+        f"[bold]Description:[/bold] {description or '[dim]None[/dim]'}\n"
+        f"[bold]Visibility:[/bold] {'Public' if visibility == 'public' else 'Private'}\n"
+        f"[bold]README:[/bold] {'Yes' if add_readme else 'No'}\n"
+        f"[bold].gitignore:[/bold] {gitignore_template or 'No'}\n"
+        f"[bold]License:[/bold] {license_key or 'None'}",
+        title="[cyan]Summary[/cyan]",
+        border_style="cyan",
+        padding=(0, 2),
+    ))
+
+    if not Confirm.ask("\nCreate this repository?", default=True):
+        console.print("[dim]Cancelled.[/dim]")
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Creating repository..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.post(
+            f"{GITHUB_API}/user/repos",
+            headers=get_headers(token),
+            json=payload,
+            timeout=15,
+        )
+
+    if r.status_code == 201:
+        repo = r.json()
+        console.print()
+        console.print(Panel(
+            f"[bold green]✓ Repository created successfully![/bold green]\n\n"
+            f"[bold]URL:[/bold]     [link={repo['html_url']}]{repo['html_url']}[/link]\n"
+            f"[bold]SSH:[/bold]     [cyan]{repo['ssh_url']}[/cyan]\n"
+            f"[bold]HTTPS:[/bold]   [cyan]{repo['clone_url']}[/cyan]\n\n"
+            f"[dim]git clone {repo['clone_url']}[/dim]",
+            title="[green]Repository Ready[/green]",
+            border_style="green",
+            padding=(1, 2),
+        ))
+    elif r.status_code == 422:
+        msg = r.json().get("errors", [{}])[0].get("message", "Repository may already exist.")
+        console.print(f"[red]✗  Error: {msg}[/red]")
+    else:
+        console.print(f"[red]✗  Failed ({r.status_code}): {r.json().get('message')}[/red]")
+
+
+def delete_repo(token: str, username: str):
+    console.print(Rule("[bold]Delete Repository[/bold]", style="red"))
+    console.print("[yellow]⚠  This action is permanent and cannot be undone.[/yellow]\n")
+
+    repo_name = Prompt.ask("[bold]Repository name to delete[/bold]")
+    if not repo_name.strip():
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Fetching repository info..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.get(
+            f"{GITHUB_API}/repos/{username}/{repo_name}",
+            headers=get_headers(token),
+            timeout=10,
+        )
+
+    if r.status_code == 404:
+        console.print(f"[red]✗  Repository '{repo_name}' not found.[/red]")
+        return
+
+    repo = r.json()
+    console.print(Panel(
+        f"[bold]Name:[/bold]        {repo['name']}\n"
+        f"[bold]Description:[/bold] {repo.get('description') or '[dim]None[/dim]'}\n"
+        f"[bold]Visibility:[/bold]  {'Public' if not repo['private'] else 'Private'}\n"
+        f"[bold]Stars:[/bold]       {repo.get('stargazers_count', 0)}\n"
+        f"[bold]URL:[/bold]         {repo['html_url']}",
+        title="[red]Repository to Delete[/red]",
+        border_style="red",
+        padding=(0, 2),
+    ))
+
+    console.print(f"\n[red bold]Type the repository name to confirm deletion:[/red bold]")
+    confirm_name = Prompt.ask("Type repository name")
+    if confirm_name != repo_name:
+        console.print("[yellow]Repository name did not match. Deletion cancelled.[/yellow]")
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[red]Deleting repository..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.delete(
+            f"{GITHUB_API}/repos/{username}/{repo_name}",
+            headers=get_headers(token),
+            timeout=15,
+        )
+
+    if r.status_code == 204:
+        console.print(f"\n[green]✓  Repository '{repo_name}' has been permanently deleted.[/green]")
+    elif r.status_code == 403:
+        console.print("[red]✗  Permission denied. Make sure your token has 'delete_repo' scope.[/red]")
+    else:
+        console.print(f"[red]✗  Failed ({r.status_code}): {r.json().get('message')}[/red]")
+
+
+def view_repo_details(token: str, username: str):
+    console.print(Rule("[bold]View Repository Details[/bold]", style="cyan"))
+
+    repo_name = Prompt.ask("[bold]Repository name[/bold]")
+    if not repo_name.strip():
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Fetching details..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.get(
+            f"{GITHUB_API}/repos/{username}/{repo_name}",
+            headers=get_headers(token),
+            timeout=10,
+        )
+
+    if r.status_code == 404:
+        console.print(f"[red]✗  Repository '{repo_name}' not found.[/red]")
+        return
+
+    repo = r.json()
+
+    r2 = requests.get(
+        f"{GITHUB_API}/repos/{username}/{repo_name}/languages",
+        headers=get_headers(token), timeout=10
+    )
+    languages = r2.json() if r2.status_code == 200 else {}
+
+    console.print()
+    console.print(Panel(
+        f"[bold cyan]{repo['full_name']}[/bold cyan]\n"
+        f"[dim]{repo.get('description') or 'No description'}[/dim]\n\n"
+        f"[bold]Visibility:[/bold]   {'🌍 Public' if not repo['private'] else '🔒 Private'}\n"
+        f"[bold]Stars:[/bold]        ⭐ {repo.get('stargazers_count', 0)}\n"
+        f"[bold]Forks:[/bold]        🍴 {repo.get('forks_count', 0)}\n"
+        f"[bold]Watchers:[/bold]     👁  {repo.get('watchers_count', 0)}\n"
+        f"[bold]Open Issues:[/bold]  🐛 {repo.get('open_issues_count', 0)}\n"
+        f"[bold]Language:[/bold]     {repo.get('language') or 'N/A'}\n"
+        f"[bold]License:[/bold]      {repo.get('license', {}).get('name', 'None') if repo.get('license') else 'None'}\n"
+        f"[bold]Default Branch:[/bold] {repo.get('default_branch', 'main')}\n"
+        f"[bold]Created:[/bold]      {repo['created_at'][:10]}\n"
+        f"[bold]Last Updated:[/bold] {repo['updated_at'][:10]}\n"
+        f"[bold]Clone URL:[/bold]    [cyan]{repo['clone_url']}[/cyan]\n"
+        f"[bold]SSH URL:[/bold]      [cyan]{repo['ssh_url']}[/cyan]\n"
+        f"[bold]URL:[/bold]          [link={repo['html_url']}]{repo['html_url']}[/link]",
+        title=f"[cyan]Details: {repo_name}[/cyan]",
+        border_style="cyan",
+        padding=(1, 2),
+    ))
+
+    if languages:
+        total = sum(languages.values())
+        console.print("\n[bold]Language Breakdown:[/bold]")
+        for lang, bytes_count in sorted(languages.items(), key=lambda x: -x[1]):
+            pct = bytes_count / total * 100
+            bar = "█" * int(pct / 5) + "░" * (20 - int(pct / 5))
+            console.print(f"  [cyan]{lang:<15}[/cyan] {bar} {pct:.1f}%")
+
+
+def update_repo(token: str, username: str):
+    console.print(Rule("[bold]Update Repository[/bold]", style="cyan"))
+
+    repo_name = Prompt.ask("[bold]Repository name to update[/bold]")
+    if not repo_name.strip():
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Fetching repository..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.get(
+            f"{GITHUB_API}/repos/{username}/{repo_name}",
+            headers=get_headers(token), timeout=10
+        )
+
+    if r.status_code == 404:
+        console.print(f"[red]✗  Repository '{repo_name}' not found.[/red]")
+        return
+
+    repo = r.json()
+    console.print(f"[dim]Current description: {repo.get('description') or 'None'}[/dim]")
+    console.print(f"[dim]Current visibility: {'Public' if not repo['private'] else 'Private'}[/dim]\n")
+
+    new_desc = Prompt.ask("[bold]New description[/bold] [dim](leave blank to keep)[/dim]", default="")
+    change_visibility = Confirm.ask("Change visibility?", default=False)
+
+    payload = {}
+    if new_desc:
+        payload["description"] = new_desc
+    if change_visibility:
+        new_vis = Prompt.ask("Set visibility", choices=["public", "private"])
+        payload["private"] = new_vis == "private"
+
+    if not payload:
+        console.print("[yellow]Nothing to update.[/yellow]")
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Updating..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.patch(
+            f"{GITHUB_API}/repos/{username}/{repo_name}",
+            headers=get_headers(token),
+            json=payload,
+            timeout=15,
+        )
+
+    if r.status_code == 200:
+        console.print("[green]✓  Repository updated successfully.[/green]")
+    else:
+        console.print(f"[red]✗  Failed: {r.json().get('message')}[/red]")
+
+
+def search_repos(token: str, username: str):
+    console.print(Rule("[bold]Search Repositories[/bold]", style="cyan"))
+
+    query = Prompt.ask("[bold]Search query[/bold]")
+    if not query.strip():
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Searching..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.get(
+            f"{GITHUB_API}/search/repositories",
+            headers=get_headers(token),
+            params={"q": f"{query} user:{username}", "sort": "updated", "per_page": 20},
+            timeout=15,
+        )
+
+    if r.status_code != 200:
+        console.print(f"[red]Search failed: {r.json().get('message')}[/red]")
+        return
+
+    results = r.json().get("items", [])
+    if not results:
+        console.print(f"[yellow]No repositories found for '{query}'.[/yellow]")
+        return
+
+    table = Table(box=box.ROUNDED, border_style="dim", header_style="bold cyan")
+    table.add_column("Repository", style="bold white", min_width=22)
+    table.add_column("Visibility", justify="center", width=10)
+    table.add_column("Language", width=14)
+    table.add_column("Stars", justify="center", width=6)
+    table.add_column("Updated", width=12)
+
+    for repo in results:
+        visibility = "[green]Public[/green]" if not repo["private"] else "[yellow]Private[/yellow]"
+        table.add_row(
+            repo["name"],
+            visibility,
+            repo.get("language") or "[dim]N/A[/dim]",
+            str(repo.get("stargazers_count", 0)),
+            repo["updated_at"][:10],
+        )
+
+    console.print(table)
+    console.print(f"\n[dim]Found {len(results)} results.[/dim]")
+
+
+def show_profile(token: str, username: str):
+    console.print(Rule("[bold]GitHub Profile[/bold]", style="cyan"))
+
+    with Progress(SpinnerColumn(), TextColumn("[cyan]Loading profile..."), transient=True) as p:
+        p.add_task("", total=None)
+        r = requests.get(f"{GITHUB_API}/users/{username}", headers=get_headers(token), timeout=10)
+        r2 = requests.get(f"{GITHUB_API}/user/repos",
+                          headers=get_headers(token),
+                          params={"per_page": 100, "affiliation": "owner"},
+                          timeout=15)
+
+    if r.status_code != 200:
+        console.print("[red]Failed to load profile.[/red]")
+        return
+
+    user = r.json()
+    repos = r2.json() if r2.status_code == 200 else []
+    total_stars = sum(repo.get("stargazers_count", 0) for repo in repos)
+    public_repos = sum(1 for repo in repos if not repo["private"])
+    private_repos = sum(1 for repo in repos if repo["private"])
+
+    console.print()
+    console.print(Panel(
+        f"[bold cyan]{user.get('name') or user['login']}[/bold cyan] [dim](@{user['login']})[/dim]\n"
+        f"[dim]{user.get('bio') or 'No bio'}[/dim]\n\n"
+        f"[bold]📍 Location:[/bold]     {user.get('location') or 'N/A'}\n"
+        f"[bold]🔗 Blog:[/bold]         {user.get('blog') or 'N/A'}\n"
+        f"[bold]🏢 Company:[/bold]      {user.get('company') or 'N/A'}\n"
+        f"[bold]👥 Followers:[/bold]    {user.get('followers', 0)}\n"
+        f"[bold]👤 Following:[/bold]    {user.get('following', 0)}\n"
+        f"[bold]📦 Repos:[/bold]        {public_repos} public, {private_repos} private\n"
+        f"[bold]⭐ Total Stars:[/bold]  {total_stars}\n"
+        f"[bold]📅 Joined:[/bold]       {user['created_at'][:10]}\n"
+        f"[bold]🔗 Profile:[/bold]      [link={user['html_url']}]{user['html_url']}[/link]",
+        title="[cyan]Your GitHub Profile[/cyan]",
+        border_style="cyan",
+        padding=(1, 2),
+    ))
+
+
+def logout():
+    if os.path.exists(CONFIG_FILE):
+        os.remove(CONFIG_FILE)
+        console.print("[green]✓  Logged out. Credentials removed.[/green]")
+    else:
+        console.print("[dim]No saved credentials found.[/dim]")
+
+
+def main_menu(token: str, username: str):
+    while True:
+        console.print()
+        console.print(Rule(f"[dim]Logged in as [bold]{username}[/bold][/dim]", style="dim"))
+        console.print()
+
+        menu_items = [
+            ("1", "ti-git-branch",   "Create Repository",       "Create a new GitHub repo"),
+            ("2", "ti-list",         "List Repositories",       "View all your repos"),
+            ("3", "ti-info-circle",  "View Repo Details",       "Inspect a specific repo"),
+            ("4", "ti-pencil",       "Update Repository",       "Edit description or visibility"),
+            ("5", "ti-search",       "Search Repositories",     "Find repos by keyword"),
+            ("6", "ti-user",         "View Profile",            "Your GitHub profile stats"),
+            ("7", "ti-trash",        "Delete Repository",       "Permanently remove a repo"),
+            ("8", "ti-logout",       "Logout",                  "Clear saved credentials"),
+            ("0", "ti-x",            "Exit",                    "Quit the program"),
+        ]
+
+        table = Table(box=box.SIMPLE, show_header=False, padding=(0, 2), border_style="dim")
+        table.add_column("Num", style="bold cyan", width=4, justify="right")
+        table.add_column("Action", style="bold white", min_width=24)
+        table.add_column("Description", style="dim")
+
+        for num, _, action, desc in menu_items:
+            color = "red" if num == "7" else "bold white"
+            table.add_row(f"[{color}]{num}[/{color}]", f"[{color}]{action}[/{color}]", desc)
+
+        console.print(table)
+
+        choice = Prompt.ask("\n[bold cyan]Choose an option[/bold cyan]")
+
+        if choice == "1":
+            create_repo(token, username)
+        elif choice == "2":
+            list_repos(token, username)
+        elif choice == "3":
+            view_repo_details(token, username)
+        elif choice == "4":
+            update_repo(token, username)
+        elif choice == "5":
+            search_repos(token, username)
+        elif choice == "6":
+            show_profile(token, username)
+        elif choice == "7":
+            delete_repo(token, username)
+        elif choice == "8":
+            logout()
+            console.print("[dim]Re-run the script to log in again.[/dim]")
+            break
+        elif choice == "0":
+            console.print("\n[cyan]Goodbye! Happy coding. 🚀[/cyan]\n")
+            break
+        else:
+            console.print("[yellow]Invalid option. Please try again.[/yellow]")
+
+
+def main():
+    banner()
+    try:
+        token, username = authenticate()
+        console.print()
+        main_menu(token, username)
+    except KeyboardInterrupt:
+        console.print("\n\n[dim]Interrupted. Goodbye![/dim]\n")
+        sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
