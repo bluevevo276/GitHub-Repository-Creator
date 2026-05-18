@@ -1,0 +1,6 @@
+Step 1: Project Setup & Installation
+Create a new directory for your project and install the required external libraries. We will use requests for API communication and rich for the beautiful terminal interface.
+Bash:
+mkdir github_manager
+cd github_manager
+pip install requests rich
